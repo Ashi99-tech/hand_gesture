@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hand Gesture control</title>
+  <style>
+    body {
+      margin: 0;
+      background: linear-gradient(180deg, #0a0f1f, #07121d);
+      color: white;
+      font-family: 'Segoe UI', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    h1 {
+      color: #00bfff;
+      text-shadow: 0 0 10px #00bfff;
+      margin-bottom: 10px;
+      letter-spacing: 1px;
+    }
+
+    #container {
+      position: relative;
+      width: 880px;  /* wider preview */
+      height: 660px;
+      border-radius: 16px;
+      box-shadow: 0 0 25px rgba(0, 191, 255, 0.3);
+      overflow: hidden;
+    }
+
+    video, canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 880px;
+      height: 660px;
+      border-radius: 16px;
+      object-fit: cover;
+    }
+
+    video {
+      filter: brightness(1.1) contrast(1.1) saturate(1.2);
+      border: 2px solid #00bfff;
+    }
+
+    #gestureLabel {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 30, 0.7);
+      padding: 12px 24px;
+      border-radius: 10px;
+      font-size: 24px;
+      font-weight: bold;
+      color: #00bfff;
+      text-shadow: 0 0 8px #00bfff;
+      letter-spacing: 1px;
+    }
+
+    button {
+      background: #00bfff;
+      color: #0a0f1f;
+      border: none;
+      border-radius: 8px;
+      padding: 12px 24px;
+      font-size: 17px;
+      font-weight: bold;
+      cursor: pointer;
+      margin-top: 20px;
+      box-shadow: 0 0 10px #00bfff;
+      transition: 0.2s;
+    }
+
+    button:hover {
+      background: #0099cc;
+      box-shadow: 0 0 20px #00bfff;
+    }
+  </style>
+</head>
+<body>
+  <h1>Enhanced Hand Gesture → Arduino Control</h1>
+  <div id="container">
+    <video id="camera" autoplay playsinline></video>
+    <canvas id="output"></canvas>
+    <div id="gestureLabel">Detecting...</div>
+  </div>
+  <button id="connectButton">🔌 Connect to Arduino</button>
+
+  <!-- MediaPipe Hands -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.min.js"></script>
+
+  <script>
+    const videoElement = document.getElementById('camera');
+    const canvasElement = document.getElementById('output');
+    const canvasCtx = canvasElement.getContext('2d');
+    const gestureLabel = document.getElementById('gestureLabel');
+    const connectButton = document.getElementById('connectButton');
+
+    let port, writer;
+    let lastCommand = '';
+
+    // MediaPipe Hands initialization
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+    });
+
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.6,
+      minTrackingConfidence: 0.6,
+    });
+
+    hands.onResults(onResults);
+
+    // Finger detection
+    function countFingers(landmarks) {
+      const tips = [8, 12, 16, 20];
+      const pip = [6, 10, 14, 18];
+      let count = 0;
+
+      for (let i = 0; i < 4; i++) {
+        if (landmarks[tips[i]].y < landmarks[pip[i]].y) count++;
+      }
+
+      if (landmarks[4].x > landmarks[3].x) count++; // thumb
+      return count;
+    }
+
+    // Gesture logic
+    function detectGesture(landmarks) {
+      const fingerCount = countFingers(landmarks);
+      switch (fingerCount) {
+        case 1: return { gesture: "⬅ LEFT", cmd: "L" };
+        case 2: return { gesture: "➡ RIGHT", cmd: "R" };
+        case 4: return { gesture: "⬇ BACKWARD", cmd: "B" };
+        case 5: return { gesture: "🖐 STOP", cmd: "S" };
+        default:
+          const thumbUp = landmarks[4].y < landmarks[3].y &&
+                          landmarks[8].y > landmarks[6].y &&
+                          landmarks[12].y > landmarks[10].y;
+          if (thumbUp) return { gesture: "⬆ FORWARD", cmd: "F" };
+          return { gesture: "Detecting...", cmd: "" };
+      }
+    }
+
+    async function sendToArduino(message) {
+      if (writer && message !== lastCommand && message !== "") {
+        const data = new TextEncoder().encode(message + "\n");
+        await writer.write(data);
+        console.log("Sent to Arduino:", message);
+        lastCommand = message;
+      }
+    }
+
+    function onResults(results) {
+      canvasCtx.save();
+      canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+      canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        const landmarks = results.multiHandLandmarks[0];
+        // Draw connectors and landmarks in blue and smaller
+        drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: '#00bfff', lineWidth: 2 });
+        drawLandmarks(canvasCtx, landmarks, { color: '#00bfff', radius: 2 });
+
+        const { gesture, cmd } = detectGesture(landmarks);
+        gestureLabel.innerText = gesture;
+        sendToArduino(cmd);
+      } else {
+        gestureLabel.innerText = "No Hand Detected";
+      }
+
+      canvasCtx.restore();
+    }
+
+    // Connect to Arduino using Web Serial
+    connectButton.addEventListener('click', async () => {
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 });
+        writer = port.writable.getWriter();
+        connectButton.innerText = "✅ Connected";
+        connectButton.style.background = "#00aa55";
+        connectButton.style.boxShadow = "0 0 20px #00ff99";
+        console.log("Serial connected");
+      } catch (err) {
+        alert("Serial connection failed: " + err);
+      }
+    });
+
+    // Camera initialization
+    const camera = new Camera(videoElement, {
+      onFrame: async () => {
+        await hands.send({ image: videoElement });
+      },
+      width: 880,
+      height: 660,
+    });
+
+    camera.start();
+  </script>
+</body>
+</html>
